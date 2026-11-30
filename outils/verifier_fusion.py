@@ -160,18 +160,13 @@ for f in ("chart.umd.min.js", "chartjs-chart-geo.umd.min.js", "countries-110m.js
     verifier(f"vendor/{f} présent", (FRONT / "vendor" / f).is_file(),
              "fichier embarqué perdu pendant la fusion : le récupérer sur perso-finance")
 
-# ── Mouvements écrits par le budget : protégés côté compte-titres ───────────
-# Depuis le 10 novembre, le compte-titres permet de nouveau de modifier et
-# d'annuler versements et retraits. Ceux que le budget a écrits ne doivent se
-# corriger que depuis le budget, qui retire les deux lignes ensemble.
-routes_pf = (BACK / "routes_portefeuille.py").read_text(encoding="utf-8")
-verifier("versements du budget protégés (modifier et annuler)",
-         routes_pf.count("passerelle.lien_budget(") >= 2,
-         "remettre la retouche 6 de MERGE.md §4 dans routes_portefeuille.py")
-# Avis du courtier (v57) : un virement du budget, déjà écrit, n'est pas importé deux fois.
-verifier("import : virements du budget marqués doublons (retouche 7)",
-         "passerelle.marquer_deja_budget(" in routes_pf and "deja_budget" in pf,
-         "remettre la retouche 7 de MERGE.md §4 (routes_portefeuille.py et portefeuille.html)")
+# ── Retouches 6 et 7 : retirées (30 novembre) ──────────────────────────────
+# Elles protégeaient côté compte-titres les versements que le budget y écrivait
+# (retouche 6) et marquaient à l'import ceux déjà écrits (retouche 7). Depuis la
+# refonte du 23 novembre, le budget n'écrit plus rien dans le compte-titres :
+# l'équipe les a retirées avec la v62, il n'y a plus rien à protéger. Le budget
+# continue de LIRE le compte-titres par core/passerelle.py, qu'on garde (décision
+# de Pierre, 30 novembre ; MERGE.md §6 sexies).
 
 # ── Scripts Windows ─────────────────────────────────────────────────────────
 # Un .bat enregistré en fins de ligne Unix, ou contenant des accents, n'est pas

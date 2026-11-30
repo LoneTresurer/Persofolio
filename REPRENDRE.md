@@ -168,6 +168,13 @@ dernière fusion n'a demandé qu'un seul fichier résolu à la main.
 
 ---
 
+**30 novembre : v62 de l'équipe.** Seuls leurs fichiers du compte-titres ont
+été repris ; leurs fichiers bancaires étaient d'anciennes versions et leur
+passerelle coupée n'a pas été reprise (MERGE.md §6 sexies). Avant toute
+fusion, retrouver chaque fichier différent dans l'historique.
+
+---
+
 ## 6. Vérifier avant de livrer
 
 ```bash

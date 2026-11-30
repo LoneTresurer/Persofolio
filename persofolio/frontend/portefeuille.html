@@ -299,7 +299,10 @@
   .fiche-info .definition { margin: 0 0 14px; line-height: 1.55; color: var(--encre); max-width: 70ch; }
   .fiche-info .formule-fiche { margin: 0 0 14px; padding: 10px 14px; background: var(--papier);
     border-left: 3px solid var(--foret); border-radius: 0 6px 6px 0;
-    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 13.5px; }
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 13.5px;
+    /* Une fiche peut porter plusieurs formules. Sans ceci, le HTML écrase les retours
+       à la ligne et elles se collent bout à bout, illisibles. */
+    white-space: pre-line; }
   .fiche-info table.lecture { width: auto; margin: 0 0 14px; border-collapse: collapse; }
   .fiche-info table.lecture th { text-align: left; white-space: nowrap; padding: 6px 18px 6px 0;
     font-weight: 500; color: var(--encre); vertical-align: top; }
@@ -439,9 +442,10 @@
         <div class="tete-panneau">
           <div>
             <h2>Positions ouvertes</h2>
-            <p class="sous-titre"><strong>Brute</strong> : (cours − prix moyen hors frais) × quantité, dans la devise de cotation.
-              <strong>Nette</strong> : ce qui reste réellement, frais de courtage et effet de change déduits.
-              L'écart entre les deux colonnes, ce sont vos frais.</p>
+            <p class="sous-titre">La colonne <strong>PRU</strong> est votre prix de revient, frais de courtage compris.
+              <strong>Brute</strong> : la variation du cours seule, mesurée sur le prix payé <em>avant</em> frais, dans la devise de cotation.
+              <strong>Nette</strong> : ce qui vous reste réellement — c'est elle qui se calcule sur le PRU affiché, frais et effet de change déduits.
+              L'écart entre les deux colonnes, ce sont donc vos frais.</p>
           </div>
           <div style="display:flex;gap:8px;align-items:center">
             <button class="mini-btn" id="btn-import" title="Importer un ou plusieurs relevés d'opérations, ou un export de positions. Sélection multiple possible.">Importer des relevés</button>
@@ -469,7 +473,7 @@
         <div class="tete-panneau">
           <div>
             <h2>Ordres saisis</h2>
-            <p class="sous-titre">Du plus récent au plus ancien. Une saisie peut être modifiée ou annulée tant que l'historique reste cohérent.</p>
+            <p class="sous-titre">Du plus récent au plus ancien.</p>
           </div>
           <!-- Second accès à l'import, là où l'on constate qu'il manque des ordres.
                Il ouvre le même sélecteur que celui des Positions. -->
@@ -539,7 +543,7 @@
       <div class="panneau">
         <div class="tete-panneau"><div>
           <h2>Valorisation de vos lignes</h2>
-          <p class="sous-titre">Valeur de vos positions jour par jour, aux cours de clôture, face au montant que vous y avez investi. L'écart entre les deux courbes est votre plus-value latente.</p>
+          <p class="sous-titre">Valeur de vos positions jour par jour, aux cours de clôture. Les espèces n'y figurent pas : un versement ou un retrait ne déplace pas cette courbe. Un achat la fait monter et une vente la fait baisser, sans qu'il s'agisse pour autant d'une performance — celle-ci se lit sur le graphique suivant.</p>
         </div>
           <div class="segments periodes-perf"></div>
         </div>
@@ -1098,8 +1102,12 @@
     } catch (ex) { zones.forEach(z => z && (z.innerHTML = `<div class="erreur">${echap(ex.message)}</div>`)); }
   }
 
+  // Une opération se reprend en l'annulant puis en la ressaisissant, jamais en place :
+  // une correction silencieuse laisserait une piste d'audit incomplète, alors qu'une
+  // annulation suivie d'une saisie laisse les deux actes visibles dans l'historique.
+  // La mécanique de modification reste en place derrière (fonction `modifier`, route
+  // PUT) ; seul le bouton a été retiré des deux onglets, Ordres et Mouvements.
   const boutonsLigne = o => `<div class="actions-ligne">
-      ${o.type === 'SPLIT' ? '' : `<button class="mini-btn" onclick="modifier(${o.id})">Modifier</button>`}
       <button class="mini-btn danger" onclick="annuler(${o.id})">Annuler</button></div>`;
 
   // Frais payés depuis l'ouverture, demandés en encadrement : le total ne dit pas
@@ -1391,23 +1399,79 @@
                                    : (p.pnl_eur || 0) - (base.pnl_eur || 0));
     const indice = pts.map(p => (p.indice_pct === null || idx0 === null) ? null
                                 : ((1 + p.indice_pct / 100) / idx0 - 1) * 100);
+    // Barres de période, comme sur le relevé du courtier : une barre verte quand la
+    // période a été positive, rouge quand elle a été négative. Elles répondent à une
+    // question que la courbe cumulée ne sait pas poser — « quand ai-je gagné, quand
+    // ai-je perdu ? » — là où la courbe ne montre que le chemin parcouru.
+    //
+    // Le découpage suit la longueur de la fenêtre : au jour sur quelques mois, à la
+    // semaine sur un à deux ans, au mois au-delà. Sans cela une fenêtre de dix ans
+    // donnerait trois mille barres d'un pixel, illisibles et inutiles.
+    // Le découpage se fait sur le CALENDRIER, jamais sur le nombre de points : sur une
+    // fenêtre courte les points sont horaires, et compter sept points y donnerait sept
+    // heures étiquetées « semaine ».
+    const lundi = d => {                       // d = 'AAAA-MM-JJ' → lundi de sa semaine
+      const t = new Date(d + 'T00:00:00Z');
+      t.setUTCDate(t.getUTCDate() - ((t.getUTCDay() + 6) % 7));
+      return t.toISOString().slice(0, 10);
+    };
+    const etendue = Math.round(
+      (new Date(pts[pts.length - 1].date.slice(0, 10) + 'T00:00:00Z')
+       - new Date(pts[0].date.slice(0, 10) + 'T00:00:00Z')) / 86400000);
+    const unite = etendue <= 95 ? 'jour' : (etendue <= 420 ? 'semaine' : 'mois');
+    const nomPas = unite === 'semaine' ? 'de la semaine' : `du ${unite}`;
+    const cle = unite === 'jour' ? (p => p.date.slice(0, 10))
+              : unite === 'semaine' ? (p => lundi(p.date.slice(0, 10)))
+              : (p => p.date.slice(0, 7));
+    const barres = new Array(pts.length).fill(null);
+    if (enPct) {
+      let i = 0;
+      while (i < pts.length) {
+        const k = cle(pts[i]);
+        let fin = i;
+        while (fin + 1 < pts.length && cle(pts[fin + 1]) === k) fin++;
+        // Référence : le dernier point de la période précédente, pour que les barres
+        // s'enchaînent sans trou. À défaut — première période de la fenêtre — le
+        // premier point de la période elle-même.
+        const ref = i > 0 ? i - 1 : i;
+        const a = 1 + moi[ref] / 100, b = 1 + moi[fin] / 100;
+        if (a > 0 && (i > 0 || fin > i)) barres[fin] = (b / a - 1) * 100;
+        i = fin + 1;
+      }
+    }
     const gain = moi[moi.length - 1] >= 0;
     const jeux = [{ label: 'Mon portefeuille', data: moi,
                     borderColor: gain ? '#1E6A48' : '#B23A2E',
                     backgroundColor: gain ? 'rgba(30,106,72,.08)' : 'rgba(178,58,46,.08)',
-                    fill: enPct ? false : 'origin', pointRadius: 0, borderWidth: 2, tension: .15, yAxisID: 'y' }];
+                    fill: enPct ? false : 'origin', pointRadius: 0, borderWidth: 2, tension: .15,
+                    yAxisID: 'y', order: 1 }];
     if (enPct && PERF.indice_disponible) {
       jeux.push({ label: PERF.libelle_indice, data: indice, borderColor: '#C08A3E',
                   borderDash: [5, 4], pointRadius: 0, borderWidth: 1.6, tension: .15,
-                  spanGaps: true, yAxisID: 'y' });
+                  spanGaps: true, yAxisID: 'y', order: 2 });
     } else if (enPct && PERF.message_indice) {
       toast(PERF.message_indice, true);
+    }
+    if (enPct) {
+      // `order: 0` : les barres sont dessinées DERRIÈRE les deux courbes, qui restent
+      // le sujet du graphique.
+      //
+      // Même axe que les courbes, délibérément. Un second axe aurait rendu les barres
+      // plus hautes, mais au prix de deux échelles en pourcentage côte à côte : une
+      // barre se serait alors lue sur la mauvaise graduation. Ici le zéro des barres
+      // est celui des courbes, et une barre deux fois plus haute vaut deux fois plus.
+      jeux.push({ type: 'bar', label: `Performance ${nomPas}`, data: barres,
+                  backgroundColor: barres.map(v => v === null ? 'transparent'
+                                   : (v >= 0 ? 'rgba(30,106,72,.55)' : 'rgba(178,58,46,.55)')),
+                  borderWidth: 0, yAxisID: 'y', order: 0, barPercentage: 1, categoryPercentage: .9 });
     }
     $('#titre-perf').textContent = enPct ? 'Performance comparée' : 'Plus ou moins-value sur la période';
     $('#sous-perf').textContent = enPct
       ? `Performance calculée selon la méthode TWR (rendement pondéré dans le temps), face au `
         + `${PERF.libelle_indice}, base 0 au ${labels[0]}. Vos versements et retraits sont `
-        + `neutralisés : les deux courbes mesurent donc la même chose.`
+        + `neutralisés : les deux courbes mesurent donc la même chose. Les barres donnent la `
+        + `performance de chaque ${unite} — vertes quand elle est positive, rouges quand elle `
+        + `est négative — sur la même échelle que les courbes.`
       : `Gain ou perte en euros depuis le ${labels[0]}, versements et retraits neutralisés.`;
     const lien = $('#sous-perf');
     if (enPct && lien && !lien.querySelector('[data-vers-fiche]')) {
@@ -1421,9 +1485,12 @@
       type: 'line', data: { labels, datasets: jeux },
       options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
         plugins: { tooltip: { callbacks: {
-          label: c => ` ${c.dataset.label} : ${enPct ? pct(c.raw) : argent(c.raw, 'EUR', true)}`,
+          label: c => c.raw === null ? ''
+                    : ` ${c.dataset.label} : ${enPct ? pct(c.raw) : argent(c.raw, 'EUR', true)}`,
           afterLabel: c => {
-            if (!enPct || c.dataIndex === 0) return '';
+            // Les barres portent déjà un rendement de période : il n'y a pas de
+            // variation à en déduire, contrairement aux courbes cumulées.
+            if (c.dataset.type === 'bar' || !enPct || c.dataIndex === 0) return '';
             const serie = c.dataset.data, v = serie[c.dataIndex], p = serie[c.dataIndex - 1];
             if (v === null || p === null) return '';
             // Variation d'un point au suivant, à partir des niveaux cumulés
@@ -1552,7 +1619,6 @@
   ];
 
   let CIBLE_MENSUELLE = 0;
-  let ESPECES_DISPO = null;   // ligne « Espèces à investir » du module bancaire
 
   async function enregistrerCible(valeur) {
     try {
@@ -1573,18 +1639,14 @@
     // trois ETF le 9 septembre, ce n'est pas investir trois fois.
     let achats = [];
     try {
-      // Les espèces à investir viennent du module Budget et comptes, ligne
-      // « Espèces à investir » : c'est le même chiffre, à la même source, pour que
-      // la cible se règle en regard de ce qui est réellement disponible. L'appel
-      // peut échouer — compte sans volet bancaire — et la phrase disparaît alors
-      // sans empêcher le score de s'afficher.
-      const [{ ordres }, params, invest] = await Promise.all([
+      // Le module titres ne consulte plus le module bancaire : les deux sont
+      // indépendants, et le solde espèces est alimenté par les versements que
+      // vous saisissez ici. La cible mensuelle se règle donc seule.
+      const [{ ordres }, params] = await Promise.all([
         api('/compte/operations'),
         api('/compte/parametres').catch(() => ({})),
-        api('/banque/investissement').catch(() => null),
       ]);
       CIBLE_MENSUELLE = Number(params?.cible_mensuelle_eur) || 0;
-      ESPECES_DISPO = invest && typeof invest.cash_eur === 'number' ? invest.cash_eur : null;
       const parDate = new Map();
       (ordres || []).filter(o => o.type === 'ACHAT').forEach(o => {
         const montant = Math.abs(o.montant_position_eur || 0);
@@ -1654,12 +1716,7 @@
         </div>
         <span class="aide-champ" id="aide-cible">${CIBLE_MENSUELLE > 0
           ? `Soit ${argent(cibleAnnuelle)} sur vos ${nbMois} mois d'historique. Modifiable à tout moment.`
-          : "Tant qu'elle est vide, seul votre rythme est noté, pas vos montants."}${
-          ESPECES_DISPO !== null
-            ? ` Votre montant d'épargne disponible est de ${argent(ESPECES_DISPO)}${
-                CIBLE_MENSUELLE > 0 && ESPECES_DISPO > 0
-                  ? `, soit ${Math.floor(ESPECES_DISPO / CIBLE_MENSUELLE)} mois de versements à ce rythme` : ''}.`
-            : ''}</span>
+          : "Tant qu'elle est vide, seul votre rythme est noté, pas vos montants."}</span>
       </div>`;
 
     // « 2 mois sur 12 » se lisait comme une fenêtre réduite à deux mois, alors que c'est
@@ -1955,8 +2012,9 @@
       definition: `Le TWR — time-weighted return, rendement pondéré dans le temps — mesure ce
         qu'a rapporté un euro resté investi du début à la fin. Il neutralise vos versements
         et vos retraits, qui ne sont pas des performances.`,
-      formule: "cumulée = valeur de fin ÷ valeur de début − 1"
-             + "      annualisée = (valeur de fin ÷ valeur de début) ^ (1 ÷ n) − 1,  n en années",
+      formule: "VL du jour = VL de la veille × valeur des titres ÷ (valeur de la veille + flux du jour)\n"
+             + "cumulée    = VL de fin ÷ VL de début − 1\n"
+             + "annualisée = (VL de fin ÷ VL de début) ^ (1 ÷ n) − 1,   n en années",
       lecture: [
         ['Pourquoi le TWR', "c'est la seule mesure comparable à un indice, puisqu'un indice ne reçoit jamais de versement."],
         ['Ce qu\'il répond', '« mes choix de placement étaient-ils bons ? »'],
@@ -1968,12 +2026,24 @@
         1 000 € du départ, devenus 2 100 €. Mais rapporté aux 9 000 € réellement versés, le
         gain de 1 500 € ne représente que +16,7 %. Les deux chiffres sont justes : ils ne
         répondent pas à la même question.`,
-      note: `« Valeur » désigne ici l'indice de performance du compte, dont le niveau de
-        départ vaut 100 — l'équivalent de la valeur liquidative d'un fonds — et non la
-        valorisation en euros, qui contient vos versements. Le nombre d'années se compte
-        en jours calendaires divisés par 365,25, et peut valoir moins de un.
-        La performance n'est annualisée qu'à partir de trois mois ; un astérisque
-        signale moins d'un an de recul. Sur une fenêtre qui dure déjà un an,
+      note: `La VL est la valeur liquidative de votre compte : un indice qui part de 100 le
+        premier jour et ne bouge qu'avec le marché, jamais avec vos versements — exactement
+        comme la valeur liquidative d'un fonds. Ce n'est pas la valorisation en euros, qui
+        contient l'argent que vous avez mis.
+        Le « flux du jour » est l'argent entré dans vos titres ce jour-là : achats, moins
+        les ventes, moins les dividendes encaissés, plus les frais de courtage. Il est
+        ajouté à la valeur de la veille, convention du relevé de performance Boursorama :
+        l'argent engagé dans la journée fait partie de la base sur laquelle elle est mesurée.
+        Deux conséquences. Les titres achetés le jour même sont valorisés à la clôture du
+        soir, et l'écart avec le prix payé est donc une performance du jour. Et le tout
+        premier jour est mesuré comme les autres, ce qui fait entrer ses frais de courtage
+        dans la performance.
+        Le calcul porte sur les titres seuls ; les espèces qui dorment sur le compte n'y
+        entrent pas. Versements, retraits et prélèvements sociaux en sont exclus, dividendes
+        et frais de courtage y sont inclus.
+        Le nombre d'années se compte en jours calendaires divisés par 365,25, et peut valoir
+        moins de un. La performance n'est annualisée qu'à partir de trois mois ; un
+        astérisque signale moins d'un an de recul. Sur une fenêtre qui dure déjà un an,
         l'annualisée et la cumulée sont le même nombre.` },
   ];
 
@@ -2439,7 +2509,7 @@
       <tbody>${LIGNES_IMPORT.map((l, i) => l.espece ? `<tr class="${l.inclure ? '' : 'exclue'} ${l.doublon ? 'doublon' : ''}">
         <td><input type="checkbox" data-i="${i}" data-champ="inclure" ${l.inclure ? 'checked' : ''}></td>
         <td class="titre-ligne"><strong>${echap(l.nom || '—')}</strong><small>mouvement d'espèces${l._doublon_interne ? ' · en double dans la sélection'
-          : (l.doublon ? ' · déjà enregistré' + (l.deja_budget ? ` par Budget et comptes (virement du ${dateFr(l.deja_budget)})` : '') : '')}${source(l)}</small></td><!-- PersoFolio : MERGE.md §4 (retouche 7) -->
+          : (l.doublon ? ' · déjà enregistré' : '')}${source(l)}</small></td>
         <td colspan="${operations ? 3 : 2}"><span class="etiquette ${l.sens}">${NOMS_TYPE[l.sens] || l.sens}</span></td>
         <td class="num"><input type="number" step="any" min="0" data-i="${i}" data-champ="montant_eur" value="${l.montant_eur ?? ''}"></td>
         <td><input type="date" data-i="${i}" data-champ="date" value="${l.date || ''}" max="${new Date().toISOString().slice(0, 10)}"></td>

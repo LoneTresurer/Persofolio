@@ -43,7 +43,6 @@ from core import portfolio_calc as calc
 from core.import_csv import ImportInvalide, lire_positions
 from core.import_pdf import lire_releve_pdf
 from core.portfolio_db import PortfolioDB
-from core import passerelle   # PersoFolio : versements écrits par le budget, voir MERGE.md §4 (retouche 6)
 
 logger = logging.getLogger("portefeuille")
 router = APIRouter()
@@ -366,8 +365,6 @@ async def modifier_operation(op_id: int, op: OperationIn, user: str = Depends(ut
     existantes = pdb.operations(user, pf)
     if not any(o["id"] == op_id for o in existantes):
         raise HTTPException(404, detail="Opération introuvable.")
-    if (refus := passerelle.lien_budget(existantes, op_id)):        # PersoFolio : MERGE.md §4 (retouche 6)
-        raise HTTPException(409, detail=refus)
     nouvelle = await _preparer_operation(op, user)
     autres = [o for o in existantes if o["id"] != op_id]
     try:
@@ -384,8 +381,6 @@ def supprimer_operation(op_id: int, user: str = Depends(utilisateur_courant), pf
     existantes = pdb.operations(user, pf)
     if not any(o["id"] == op_id for o in existantes):
         raise HTTPException(404, detail="Opération introuvable.")
-    if (refus := passerelle.lien_budget(existantes, op_id)):        # PersoFolio : MERGE.md §4 (retouche 6)
-        raise HTTPException(409, detail=refus)
     try:
         calc.valider_suppression(existantes, op_id)
     except calc.OperationInvalide as e:
@@ -619,11 +614,13 @@ def _valeur_titres(etat, j, clotures, taux, dernier_prix, entrees_du_jour=None,
     """
     Valeur de marché des positions à la date j.
 
-    Les titres achetés ce jour-là sont comptés à leur prix d'achat et non au cours de
-    clôture : la position entre dans le portefeuille à ce qu'elle a coûté. L'écart avec
-    le marché apparaît dès le lendemain, et compte donc dans la performance. C'est ce
-    qui permet de retrouver exactement la performance d'un courtier, cours actuel
-    rapporté au prix de revient.
+    Toutes les positions sont comptées au cours de clôture du jour, y compris celles
+    achetées le jour même. C'est la convention du relevé de performance Boursorama :
+    l'achat entre dans le calcul par le flux du jour, et l'écart entre le prix payé et
+    la clôture du soir est une performance de la journée, pas du lendemain.
+
+    `entrees_du_jour` ne sert donc plus qu'en dernier recours, comme prix de repli pour
+    un titre acheté un jour où aucune cotation n'est disponible.
     """
     entrees_du_jour = entrees_du_jour or {}
     # Cours du jour, appliqués à la dernière séance pour que la courbe se termine sur
@@ -642,11 +639,9 @@ def _valeur_titres(etat, j, clotures, taux, dernier_prix, entrees_du_jour=None,
     for p in etat.positions_ouvertes():
         t = taux[p.devise].get(j) if p.devise in taux.columns else 1.0
         t = float(t) if pd.notna(t) else 1.0
-        achetee, prix_achat = entrees_du_jour.get(p.ticker, (0.0, 0.0))
-        achetee = min(achetee, p.quantite)
-        reste = p.quantite - achetee
+        _, prix_achat = entrees_du_jour.get(p.ticker, (0.0, 0.0))
         avant = total
-        if reste > 0:
+        if p.quantite > 0:
             px = clotures[p.ticker].get(j) if p.ticker in clotures.columns else None
             px = None if (px is not None and pd.isna(px)) else px
             jour_px = prix_prioritaires.get(p.ticker)
@@ -657,13 +652,12 @@ def _valeur_titres(etat, j, clotures, taux, dernier_prix, entrees_du_jour=None,
                     px = jour_px
             if px is None or pd.isna(px):
                 # Repli sur le dernier COURS retenu — la boucle appelante y range
-                # chaque clôture lue. Le prix d'achat n'arrive qu'en tout dernier
-                # recours, quand aucune cotation n'a jamais été obtenue pour ce titre.
-                px = dernier_prix.get(p.ticker, p.pru)
-            total += reste * float(px) * t
+                # chaque clôture lue. Le prix payé le jour même, puis le PRU,
+                # n'arrivent qu'en dernier recours, quand aucune cotation n'a
+                # jamais été obtenue pour ce titre.
+                px = dernier_prix.get(p.ticker) or prix_achat or p.pru
+            total += p.quantite * float(px) * t
             dernier_prix[p.ticker] = float(px)
-        if achetee > 0:
-            total += achetee * prix_achat * t
         # Valeur de chaque ligne, pour l'attribution du risque réalisé
         if detail is not None:
             detail[p.ticker] = total - avant
@@ -782,23 +776,31 @@ def _parcourir(ops, jours, clotures, taux, cours_jour=None, seances=None) -> Lis
         valeur = valeur_titres + cash
         engage = etat.depots_nets_eur + etat.apports_implicites_eur
 
-        # Rendement de la journée, versements neutralisés. Un versement du jour est
-        # retranché de la valeur du jour plutôt qu'ajouté à celle de la veille : c'est
-        # la convention qui correspond à notre valorisation, puisqu'un titre acheté
-        # aujourd'hui est compté à son prix d'achat et n'a donc encore rien rapporté.
+        # Rendement de la journée, flux neutralisés, convention du relevé de
+        # performance Boursorama : le flux du jour est ajouté à la valeur de la VEILLE
+        # plutôt que retranché de celle du jour.
         #
-        # Garde-fou : si la veille le compte était quasi vide, le rendement du jour
-        # n'a aucun sens (on diviserait par presque rien et le moindre centime de
-        # variation donnerait des centaines de pour cent). La journée est alors
-        # neutralisée plutôt que mesurée.
+        #     rendement = valeur du jour ÷ (valeur de la veille + flux du jour) − 1
+        #
+        # L'argent engagé aujourd'hui fait donc partie de la base sur laquelle la
+        # journée est mesurée. Deux conséquences voulues : les titres achetés le jour
+        # même sont valorisés à la clôture du soir (voir `_valeur_titres`), si bien que
+        # l'écart entre le prix payé et cette clôture est une performance du jour ; et
+        # le tout PREMIER jour devient mesurable, puisque le dénominateur ne vaut plus
+        # zéro mais la somme engagée. Les frais de courtage de ce premier jour entrent
+        # ainsi dans la performance, comme ceux de tous les autres jours.
+        #
+        # Garde-fou : si le dénominateur est quasi nul — compte vide, ou tout vendu le
+        # jour même — le rendement n'a aucun sens et la journée est neutralisée.
         flux = engage - engage_prec
         # Entrant net dans les TITRES : achats moins ventes, dividendes encaissés en
         # moins, frais de courtage en plus puisqu'ils sortent du portefeuille.
         flux_titres = sum(investi.values()) + frais_jour
-        mesure = titres_prec is not None and titres_prec > max(1.0, 0.05 * abs(flux_titres))
+        denominateur = (titres_prec or 0.0) + flux_titres
+        mesure = denominateur > 1.0
         if mesure:
-            base *= (valeur_titres - flux_titres) / titres_prec
-        titres_veille = titres_prec
+            base *= valeur_titres / denominateur
+        titres_veille = denominateur
         valeur_prec, engage_prec, jour_precedent = valeur, engage, jour
         titres_prec = valeur_titres
 
@@ -820,10 +822,14 @@ def _parcourir(ops, jours, clotures, taux, cours_jour=None, seances=None) -> Lis
             "base": base,
             # Données réservées au calcul du risque réalisé, non transmises à l'écran.
             # `mesure` : le rendement du jour a bien été calculé (garde-fou levé).
+            # `denominateur` : la base sur laquelle la journée a été mesurée, soit la
+            # valeur de la veille augmentée du flux du jour. C'est elle, et non la
+            # seule valeur de la veille, qui ramène la contribution de chaque ligne à
+            # la même échelle que le rendement du portefeuille.
             # `seance` : au moins un titre du compte a coté ce jour-là ; les jours
             # fériés, où la courbe ne bouge que par report du dernier cours, sont
             # ainsi écartés de l'échantillon des rendements quotidiens.
-            "mesure": mesure, "valeur_veille": titres_veille,
+            "mesure": mesure, "denominateur": titres_veille,
             "seance": True if seances is None else (j.normalize() in seances),
             "lignes": lignes, "investi": investi,
         })
@@ -1082,9 +1088,20 @@ def _perf_entre(points: List[dict], depuis: pd.Timestamp) -> Optional[dict]:
         return None
     d, f = fenetre[0], fenetre[-1]
     jours = (f["horodatage"] - d["horodatage"]).days
-    if jours < 1 or d["base"] <= 0:
+    # Référence : l'indice AVANT la première journée de la fenêtre.
+    #
+    # Pour une fenêtre qui s'ouvre en cours d'historique, c'est l'indice du premier
+    # jour lui-même : la mesure part de sa clôture, et la séance de ce jour-là
+    # appartient à la période précédente. C'est la convention clôture à clôture.
+    #
+    # Mais quand la fenêtre commence à l'ouverture du compte, aucune clôture ne la
+    # précède : la référence est 100, le niveau d'origine. Prendre l'indice du premier
+    # point reviendrait à annuler la toute première journée — celle qui porte les frais
+    # d'entrée — et le TWR cesserait de concorder avec le gain total de l'en-tête.
+    reference = 100.0 if d is points[0] else d["base"]
+    if jours < 1 or reference <= 0:
         return None
-    cumul = f["base"] / d["base"] - 1
+    cumul = f["base"] / reference - 1
     versements = f["capital_engage_eur"] - d["capital_engage_eur"]
     gain = f["pnl_eur"] - d["pnl_eur"]
     return {"cumul_pct": _r(cumul * 100), "jours": jours,
@@ -1383,7 +1400,7 @@ def _rendements_realises(fenetre: List[dict]) -> List[dict]:
             depart = a
         r = b["base"] / a["base"] - 1 if a["base"] > 0 else 0.0
         facteur *= 1 + r
-        veille = b.get("valeur_veille")
+        veille = b.get("denominateur")
         if b.get("mesure") and veille and veille > 0:
             for tk in set(a["lignes"]) | set(b["lignes"]) | set(b["investi"]):
                 gain = (b["lignes"].get(tk, 0.0) - a["lignes"].get(tk, 0.0)
@@ -1900,7 +1917,6 @@ async def import_apercu(fichier: UploadFile = File(...), user: str = Depends(uti
                 "Date absente du fichier : la date du jour est proposée."
                 if not ligne["date"] else None),
         })
-    passerelle.marquer_deja_budget(lignes, pdb.operations(user, pf))   # PersoFolio : MERGE.md §4 (retouche 7)
     return {"lignes": lignes, "colonnes_reconnues": lu["colonnes_reconnues"],
             "decisions": lu.get("decisions", {}),
             "ignorees": lu["ignorees"], "a_classer": lu.get("a_classer", []),

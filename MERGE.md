@@ -436,6 +436,36 @@ Conséquence côté budget : un versement saisi ou importé dans le compte-titre
 pose désormais la question de son origine (REPRENDRE.md §12), et la retouche 7
 empêche qu'un virement du budget soit importé une seconde fois.
 
+## 6 sexies. La v62, du 29 novembre — le compte-titres seul
+
+Livrée avec la refonte du budget pas encore publiée : l'archive part de
+`perso-finance` du 19 novembre (`index.html`, `banque_db.py` identiques à
+l'octet). **Ses fichiers bancaires sont plus anciens que la version publiée** :
+`banque.html` est celui du 10 novembre, `routes_banque.py` est d'avant le
+17 novembre (sans la lecture des tableurs), `lanceur.py` d'avant le correctif
+Windows, `essai_bureau.py`, `habitudes.py`, `test_passerelle.py`,
+`persofolio.spec` et `requirements.txt` d'octobre ; `import_releves.py` et
+`tableur.py` manquent. Leur `A_LIRE.txt` ne le dit pas. Méthode : chaque fichier
+différent a été retrouvé dans l'historique (`git log --find-object`) avant de
+décider ; c'est ce qui a montré qu'il s'agissait d'anciennes versions et non de
+changements. **À refaire à chaque livraison.**
+
+Repris : `portefeuille.html`, `routes_portefeuille.py` (performance à la
+convention du relevé Boursorama, onglet Risque recalculé sur les rendements
+réalisés, graphiques, import des mouvements, « Modifier » retiré, onglet
+Actualités retiré), et `test_v58_convention_boursorama.py`, posé dans
+`persofolio/` et lancé par GitHub Actions (il demande FastAPI).
+
+Pas repris : leur `passerelle.py`, qui ne lit plus le compte-titres, et les
+4 lignes de `routes_banque.py` qui l'accompagnent, ni `test_v56_lien_coupe.py`.
+**Décision de Pierre : on garde notre passerelle.** Depuis la refonte, le
+budget n'écrit plus rien dans le compte-titres ; il le lit seulement (carte
+Compte investissement, virements vers le courtier reconnus). Leur code ne fait
+aucune référence à la passerelle : rien ne s'oppose à la garder.
+
+Retouches 6 et 7 (§4) : retirées par l'équipe, et sans objet depuis la refonte ;
+leurs contrôles ont quitté `verifier_fusion.py`.
+
 ## 7. À vérifier au premier démarrage réel
 
 ```bash
