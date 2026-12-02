@@ -101,6 +101,8 @@ try:
                     for sens in ('tout', 'credit', 'debit'):
                         pg.click(f'[data-hs={sens}]'); pg.wait_for_timeout(80)
                         for per in ('3', '0'): pg.click(f'[data-hp="{per}"]'); pg.wait_for_timeout(80)
+                        for c in ('1', '0'):
+                            if pg.locator(f'[data-hc="{c}"]').count(): pg.click(f'[data-hc="{c}"]'); pg.wait_for_timeout(60)
                         survoler_tout(pg)
                     continue
                 survoler_tout(pg)
@@ -142,6 +144,13 @@ try:
         pg.evaluate(FABRIQUE + "({ n: 4, sansPdf: true })"); pg.wait_for_timeout(300)
         verifier("tableur : solde = solde indiqué", abs(pg.evaluate("soldeCompte('courant')") - 1234.56) < 0.005)
         verifier("tableur : pas d'écart inventé sans PDF", pg.evaluate("E.operations.filter(o => o.ecart).length") == 0)
+        verifier("en-tête : bouton Compte-titres visible", pg.locator('header a.btn[href="portefeuille.html"]').is_visible())
+        pg.click('nav.onglets [data-onglet=budget]'); pg.click('[data-bvue=historique]'); pg.click('[data-hp="0"]'); pg.click('[data-hc="1"]'); pg.wait_for_timeout(150)
+        attendu = pg.evaluate("[argent0(moisComplets().map(fluxMois).reduce((s, f) => s + f.entrees, 0)), argent0(moisComplets().map(fluxMois).reduce((s, f) => s + f.sorties, 0))]")
+        texte = pg.inner_text('[data-vue=budget] .kpis-ligne')
+        verifier("budget historique : le cumulé est la somme des mois", 'Cumulés de la période' in pg.inner_text('[data-vue=budget]') and all(a in texte for a in attendu), (attendu, texte[:120]))
+        pg.click('[data-hc="0"]'); pg.wait_for_timeout(100)
+        verifier("budget historique : retour à la moyenne", 'Moyennes mensuelles' in pg.inner_text('[data-vue=budget]'))
         parcourir(pg, 'tableur'); bilan(pg, 'tableur'); pg.close()
 
         print("emprunts")

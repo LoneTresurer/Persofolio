@@ -442,6 +442,7 @@
   /* En-tête */
   header .barre { max-width: 1160px; padding: 16px 32px 0; flex-wrap: wrap; row-gap: 10px; }
   .d-releve { color: var(--encre-2); font-size: 13px; }
+  a.btn, a.btn:hover { text-decoration: none; }
   .menu-utilisateur { position: relative; }
   .menu-utilisateur summary { list-style: none; cursor: pointer; color: var(--encre-2); font-size: 14px; padding: 8px 10px; border-radius: 8px; min-height: 40px; display: flex; align-items: center; gap: 6px; }
   .menu-utilisateur summary::-webkit-details-marker { display: none; }
@@ -629,6 +630,7 @@
       <div class="module">Budget et comptes</div>
       <div class="espace"></div>
       <span class="d-releve" id="d-releve"></span>
+      <a class="btn btn-sec" href="portefeuille.html">Compte-titres</a>
       <button class="btn" id="btn-import">Importer un relevé</button>
       <span class="sauvegarde" id="sauvegarde" aria-live="polite"></span>
       <button class="bascule-theme" id="btn-theme" role="switch" aria-checked="false"
@@ -638,7 +640,6 @@
         <summary><span id="nom-utilisateur"></span> <span aria-hidden="true">▾</span></summary>
         <div class="menu">
           <a href="index.html">Accueil</a>
-          <a href="portefeuille.html">Compte-titres</a>
           <button type="button" id="btn-reinit" title="Effacer les données de ce module et repartir de vos relevés">Réinitialiser</button>
           <button type="button" id="btn-deconnexion">Déconnexion</button>
         </div>
@@ -2398,7 +2399,7 @@ function chargerExemple() {
    APPLICATION
    ════════════════════════════════════════════════════════════════════════ */
 let ongletActif = 'synthese', graphiques = {}, periodeComptes = 6, budgetVue = 'mensuel', moisBudget = moisDe(AUJ);
-let histo = { periode: 12, sens: 'tout' }, filtre = { mois: 'tous', sens: 'tous', texte: '', categorie: '' }, limiteOps = 50, detteVue = null;
+let histo = { periode: 12, sens: 'tout', cumule: false }, filtre = { mois: 'tous', sens: 'tous', texte: '', categorie: '' }, limiteOps = 50, detteVue = null;
 
 function demarrer() {
   $('#import').classList.add('cache'); $('#ecran-etat').classList.add('cache'); $('#app').classList.remove('cache');
@@ -2708,6 +2709,7 @@ function vueBudgetHistorique(vue, sous) {
   const fl = complets.map(fluxMois);
   const C = fl.reduce((s, x) => s + x.entrees, 0), D = fl.reduce((s, x) => s + x.sorties, 0), S = C - D;
   const tauxE = C > 0 && C >= D * 0.25 ? S / C * 100 : null;
+  const cu = histo.cumule, unite = cu ? 'sur la période' : 'par mois';
   const cote = sens === 'credit' ? 'credits' : 'debits';
   const cumul = {};
   if (sens !== 'tout') fl.forEach(x => Object.entries(x[cote]).forEach(([c, v]) => cumul[c] = (cumul[c] || 0) + v));
@@ -2718,12 +2720,17 @@ function vueBudgetHistorique(vue, sous) {
 
   vue.innerHTML = `${reglages}
     <section class="carte">
-      <h2>Moyennes mensuelles</h2>
-      <p class="sous-titre">Sur les ${n} mois complets de la période.</p>
+      <div class="tete-panneau">
+        <div><h2>${cu ? 'Cumulés de la période' : 'Moyennes mensuelles'}</h2>
+          <p class="sous-titre">${cu ? `Totaux des ${n} mois complets de la période.` : `Sur les ${n} mois complets de la période.`}</p></div>
+        <div class="seg" role="group" aria-label="Moyenne ou cumulé">
+          <button type="button" data-hc="0" aria-pressed="${!cu}">Moyenne</button>
+          <button type="button" data-hc="1" aria-pressed="${cu}">Cumulé</button></div>
+      </div>
       <div class="kpis-ligne">
-        <div><div class="lib">${formule('Crédit', `${argent0(C)} ÷ ${n} mois = ${argent0(C / n)}`)}</div>${gros(argent0(C / n), 'gain')}<div class="discret">par mois</div></div>
-        <div><div class="lib">${formule('Débit', `${argent0(D)} ÷ ${n} mois = ${argent0(D / n)}`)}</div>${gros(argent0(D / n))}<div class="discret">par mois</div></div>
-        <div><div class="lib">${formule('Solde', `${argent0(S, true)} ÷ ${n} mois = ${argent0(S / n, true)}`)}</div>${gros(argent0(S / n, true), classe(S))}<div class="discret">par mois</div></div>
+        <div><div class="lib">${formule('Crédit', cu ? `Somme sur ${n} mois = ${argent0(C)}` : `${argent0(C)} ÷ ${n} mois = ${argent0(C / n)}`)}</div>${gros(argent0(cu ? C : C / n), 'gain')}<div class="discret">${unite}</div></div>
+        <div><div class="lib">${formule('Débit', cu ? `Somme sur ${n} mois = ${argent0(D)}` : `${argent0(D)} ÷ ${n} mois = ${argent0(D / n)}`)}</div>${gros(argent0(cu ? D : D / n))}<div class="discret">${unite}</div></div>
+        <div><div class="lib">${formule('Solde', cu ? `Crédit − débit sur ${n} mois = ${argent0(S, true)}` : `${argent0(S, true)} ÷ ${n} mois = ${argent0(S / n, true)}`)}</div>${gros(argent0(cu ? S : S / n, true), classe(S))}<div class="discret">${unite}</div></div>
         <div><div class="lib">${formule("Taux d'épargne", tauxE == null ? 'Non calculé : crédit trop faible.' : `Total épargné ÷ total du crédit\n${argent0(S, true)} ÷ ${argent0(C)} = ${pct(tauxE, 0)}`, true)}</div>${gros(tauxE == null ? '—' : pct(tauxE, 0))}<div class="discret">total épargné ÷ total du crédit</div></div>
       </div>
     </section>
@@ -2791,6 +2798,7 @@ function vueBudgetHistorique(vue, sous) {
 function brancherHisto(vue) {
   vue.querySelectorAll('[data-hp]').forEach(b => b.onclick = () => { histo.periode = +b.dataset.hp; vueBudget(); });
   vue.querySelectorAll('[data-hs]').forEach(b => b.onclick = () => { histo.sens = b.dataset.hs; vueBudget(); });
+  vue.querySelectorAll('[data-hc]').forEach(b => b.onclick = () => { histo.cumule = b.dataset.hc === '1'; vueBudget(); });
 }
 
 /* ═════════════ Dettes ═════════════ */
